@@ -43,6 +43,8 @@ def _ref_block(refs: list) -> str:
 def build_extraction_prompt(refs: list) -> str:
     return f"""당신은 UX 기획 분석가입니다. 레퍼런스에서 UX 기획에 유의미한 팩트를 추출하세요.
 
+이 레퍼런스가 어떤 서비스(제품/플랫폼/스타트업)에 관한 내용인지 먼저 파악하라.
+
 먼저 레퍼런스 전체 내용을 1~2문장으로 요약하고, 이후 팩트를 추출하세요.
 
 [SUMMARY]
@@ -51,7 +53,7 @@ def build_extraction_prompt(refs: list) -> str:
 
 3-Gate 판정:
 - Gate1(도메인 맥락): 특정 서비스/산업의 실제 현상인가?
-- Gate2(차별성): 비관행적이거나 예상치 못한 패턴인가?
+- Gate2(차별성): 비관행적이거나 예상치 못한 패턴인가? 신규 시장 진입 또는 차별화된 수익/배포 모델이 존재하는가?
 - Gate3(구조적 인과성): 구조적 원인을 역추론할 수 있는 단서인가?
 
 등급: S/A(Gate1+2+3) / B(Gate2+3) / C(Gate1만) / 노이즈(미통과 → 출력 안 함)

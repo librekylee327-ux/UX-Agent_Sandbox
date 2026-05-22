@@ -54,6 +54,7 @@ export default function ProjectPage() {
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState("");
   const [crawlerRefresh, setCrawlerRefresh] = useState(0);
+  const [navExpanded, setNavExpanded] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -90,6 +91,7 @@ export default function ProjectPage() {
     );
   }
 
+
   if (!project) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -106,40 +108,61 @@ export default function ProjectPage() {
 
   return (
     <div className="h-screen flex overflow-hidden">
-      {/* Left nav */}
-      <nav className="w-14 bg-white border-r border-[#e8e8ed] flex flex-col items-center justify-between py-5 h-screen flex-shrink-0">
-        <div className="flex flex-col items-center gap-1">
+      {/* Left nav — fixed overlay, does not affect content layout */}
+      <nav
+        className={`fixed top-0 left-0 z-50 ${navExpanded ? "w-52" : "w-14"} transition-[width] duration-200 ease-in-out bg-white border-r border-[#e8e8ed] flex flex-col justify-between py-5 h-screen overflow-hidden`}
+        onMouseEnter={() => setNavExpanded(true)}
+        onMouseLeave={() => setNavExpanded(false)}
+      >
+        <div className="flex flex-col gap-1 px-2">
           {STAGES.map((stage) => (
             <button
               key={stage.id}
               onClick={() => changeStage(stage.id)}
-              title={stage.label}
-              className={`p-2.5 rounded-[10px] transition-colors ${
+              className={`flex items-center gap-3 rounded-[10px] py-2.5 px-2.5 w-full transition-colors ${
                 activeStage === stage.id
                   ? ICON_ACTIVE[stage.color]
                   : "text-[#707070] hover:text-[#1d1d1f] hover:bg-[#f5f5f7]"
               }`}
             >
-              {STAGE_ICONS[stage.id - 1]}
+              <span className="flex-shrink-0 flex items-center justify-center w-[18px] h-[18px]">
+                {STAGE_ICONS[stage.id - 1]}
+              </span>
+              <span
+                className={`text-sm font-medium whitespace-nowrap transition-opacity duration-150 ${
+                  navExpanded ? "opacity-100" : "opacity-0"
+                }`}
+              >
+                {stage.label}
+              </span>
             </button>
           ))}
         </div>
 
-        <button
-          onClick={() => router.push("/")}
-          title="목록으로"
-          className="p-2.5 rounded-[10px] text-[#707070] hover:text-[#1d1d1f] hover:bg-[#f5f5f7] transition-colors"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-[18px] h-[18px]">
-            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-            <polyline points="16 17 21 12 16 7" />
-            <line x1="21" y1="12" x2="9" y2="12" />
-          </svg>
-        </button>
+        <div className="px-2">
+          <button
+            onClick={() => router.push("/")}
+            className="flex items-center gap-3 rounded-[10px] py-2.5 px-2.5 w-full text-[#707070] hover:text-[#1d1d1f] hover:bg-[#f5f5f7] transition-colors"
+          >
+            <span className="flex-shrink-0 flex items-center justify-center w-[18px] h-[18px]">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-[18px] h-[18px]">
+                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                <polyline points="9 22 9 12 15 12 15 22" />
+              </svg>
+            </span>
+            <span
+              className={`text-sm font-medium whitespace-nowrap transition-opacity duration-150 ${
+                navExpanded ? "opacity-100" : "opacity-0"
+              }`}
+            >
+              홈으로
+            </span>
+          </button>
+        </div>
       </nav>
 
-      {/* Content */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-y-auto [scrollbar-gutter:stable]">
+      {/* Content — pl-14 reserves space for the collapsed nav */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-y-auto [scrollbar-gutter:stable] pl-14">
         {/* Stage header */}
         <div className="px-6 pt-5 pb-4 flex items-center justify-between gap-4">
           <div>

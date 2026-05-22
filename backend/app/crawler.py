@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
+OLLAMA_URL = "http://localhost:11434/api/generate"
+_EXPAND_MODEL = "gemma3:4b"
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
     "Accept-Language": "ko-KR,ko;q=0.9,en;q=0.8",
@@ -18,7 +21,7 @@ HEADERS = {
 STAGE_CONFIG = {
     1: {
         "label": "목적 탐지",
-        "purpose": "신규 서비스 론칭, 혁신 기술, 서비스 확장 사례 발견",
+        "purpose": "최근 시장에서 대두되는 신규 서비스, 차별화된 비즈니스 모델, 기존 플레이어 미진입 영역, 신규 스타트업/서비스 론칭",
         "exa_category": "news",
     },
     2: {
@@ -44,6 +47,62 @@ STAGE_CONFIG = {
 }
 
 
+# ── Stage 1 쿼리 다각화 ────────────────────────────────────────────────────────
+
+async def _expand_query_stage1(keyword: str) -> List[str]:
+    """Ollama(gemma3:4b)로 키워드를 4개의 다각화 쿼리로 확장.
+    실패 시 원본 키워드 단독 리스트 반환 (무중단 폴백)."""
+    prompt = f"""당신은 시장 조사 전문가입니다.
+사용자 키워드: "{keyword}"
+
+이 키워드를 기반으로, 최근 시장에서 대두되는 신규 서비스와 차별화된 비즈니스 모델을 탐지하기 위한
+검색 쿼리 4개를 생성하세요.
+
+조건:
+- 각 쿼리는 서로 다른 탐색 각도를 가져야 함 (신규 서비스 론칭 / 스타트업 진입 / 차별화 BM / 기술 혁신)
+- 한국어 쿼리 2개 + 영어 쿼리 2개
+- 각 쿼리는 한 줄, 따옴표 없이 출력
+- 반드시 4줄만 출력, 번호나 설명 없이
+
+예시 출력 형식:
+AI 투자 에이전트 신규 서비스 스타트업 론칭
+로보어드바이저 차별화 비즈니스 모델 신규 진입
+AI investment agent new service launch startup
+robo-advisor differentiated business model market entrant"""
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            resp = await client.post(OLLAMA_URL, json={
+                "model": _EXPAND_MODEL,
+                "prompt": prompt,
+                "stream": False,
+                "options": {"temperature": 0.4, "num_predict": 200, "num_ctx": 2048},
+            })
+            resp.raise_for_status()
+            raw = resp.json().get("response", "")
+
+        lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        # 번호 접두사(1. / 1) / - 등) 제거
+        cleaned = []
+        for ln in lines:
+            ln = re.sub(r"^[\d]+[\.\)]\s*", "", ln)
+            ln = re.sub(r"^[-•]\s*", "", ln)
+            if ln:
+                cleaned.append(ln)
+
+        sub_queries = cleaned[:4]
+        if len(sub_queries) < 2:
+            return [keyword]
+
+        # 원본 키워드를 첫 번째로 유지 (직접 매칭 보장)
+        if keyword not in sub_queries:
+            sub_queries.insert(0, keyword)
+
+        return sub_queries
+    except Exception:
+        return [keyword]
+
+
 # ── Exa 시맨틱 검색 ────────────────────────────────────────────────────────────
 
 def _get_exa_client():
@@ -59,15 +118,32 @@ async def search_exa(keyword: str, stage: int, limit: int = 8) -> List[Dict]:
     import asyncio
     cfg = STAGE_CONFIG.get(stage, STAGE_CONFIG[1])
 
+    # Stage 1: 6개월 시간 필터 적용
+    start_date: Optional[str] = None
+    if stage == 1:
+        start_date = (datetime.utcnow() - timedelta(days=180)).strftime("%Y-%m-%d")
+
     # 한국어 + 영어 쿼리 병렬 실행
     query_ko = f"{keyword} {cfg['purpose']}"
     query_en = _translate_query(keyword, cfg["purpose"])
 
-    results = await asyncio.gather(
-        _exa_search(query_ko, cfg["exa_category"], limit // 2 + 1),
-        _exa_search(query_en, cfg["exa_category"], limit // 2 + 1),
-        return_exceptions=True,
-    )
+    if stage == 1:
+        # Stage 1 전용: 쿼리 다각화 후 news + company 병렬 실행
+        sub_queries = await _expand_query_stage1(keyword)
+        sub_limit = max(limit // (len(sub_queries) * 2) + 1, 3)
+
+        gather_tasks = []
+        for q in sub_queries:
+            gather_tasks.append(_exa_search(q, "news", sub_limit, start_date=start_date))
+            gather_tasks.append(_exa_search(q, "company", sub_limit, start_date=start_date))
+
+        results = await asyncio.gather(*gather_tasks, return_exceptions=True)
+    else:
+        results = await asyncio.gather(
+            _exa_search(query_ko, cfg["exa_category"], limit // 2 + 1),
+            _exa_search(query_en, cfg["exa_category"], limit // 2 + 1),
+            return_exceptions=True,
+        )
 
     merged: List[Dict] = []
     seen_urls: set = set()
@@ -78,24 +154,32 @@ async def search_exa(keyword: str, stage: int, limit: int = 8) -> List[Dict]:
                     seen_urls.add(r["url"])
                     merged.append(r)
 
+    if stage == 1:
+        # published_at 내림차순 정렬 (빈 문자열은 맨 뒤)
+        def _pub_key(item: Dict) -> str:
+            return item.get("published_at") or ""
+        merged.sort(key=_pub_key, reverse=True)
+
     return merged[:limit]
 
 
-async def _exa_search(query: str, category: str, limit: int) -> List[Dict]:
+async def _exa_search(query: str, category: str, limit: int, start_date: Optional[str] = None) -> List[Dict]:
     import asyncio
     try:
         loop = asyncio.get_event_loop()
         exa = _get_exa_client()
 
         def _sync_search():
-            return exa.search_and_contents(
-                query,
+            kwargs: Dict = dict(
                 num_results=limit,
                 type="neural",
                 category=category,
                 text={"max_characters": 1500},
                 summary={"query": query},
             )
+            if start_date:
+                kwargs["start_published_date"] = start_date
+            return exa.search_and_contents(query, **kwargs)
 
         response = await loop.run_in_executor(None, _sync_search)
         results = []
@@ -116,7 +200,7 @@ async def _exa_search(query: str, category: str, limit: int) -> List[Dict]:
 def _translate_query(keyword: str, purpose: str) -> str:
     """목적별 영문 쿼리 생성 — LLM 없이 키워드 기반 변환"""
     purpose_en_map = {
-        "신규 서비스 론칭, 혁신 기술, 서비스 확장 사례 발견": "new service launch innovation case study",
+        "최근 시장에서 대두되는 신규 서비스, 차별화된 비즈니스 모델, 기존 플레이어 미진입 영역, 신규 스타트업/서비스 론칭": "emerging service differentiated business model market disruption startup new entrant",
         "도메인 구조, 시장 플레이어, 기술 스택 분석": "market analysis domain structure technology stack",
         "실사용자 행동 패턴, 사용 시퀀스 사례": "user behavior pattern usage research",
         "사용자 피드백, 불만, 감정 반응 원자료": "user feedback complaints pain points",
