@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import type { Reference, Fact, FiveWhys, WhyChainStep } from "@/lib/types";
+import type { Reference, Fact, FiveWhys, WhyChainStep, FactSynthesis, FactSynthesisCluster } from "@/lib/types";
 
 interface Props { projectId: string; refreshKey?: number; crawlerSlot?: ReactNode; }
 
@@ -106,8 +106,10 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
   const [analyzeProgress, setAnalyzeProgress] = useState<
     | { stage: 1; batch: number; total: number }
     | { stage: 2; fact: number; total: number }
+    | { stage: 3 }
     | null
   >(null);
+  const [synthesis, setSynthesis] = useState<FactSynthesis | null>(null);
   const [ellipsis, setEllipsis] = useState("");
   const [ollamaStatus, setOllamaStatus] = useState<"unknown" | "ok" | "offline">("unknown");
   const [ollamaToggling, setOllamaToggling] = useState(false);
@@ -224,6 +226,8 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
             setAnalyzeProgress({ stage: 1, batch: data.batch!, total: data.total! });
           } else if (data.type === "stage2") {
             setAnalyzeProgress({ stage: 2, fact: data.fact!, total: data.total! });
+          } else if (data.type === "stage3_start") {
+            setAnalyzeProgress({ stage: 3 });
           } else if (data.type === "done") {
             await load();
             resultSet = true;
@@ -247,14 +251,16 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
   }
 
   async function load() {
-    const [r, f, fw] = await Promise.all([
+    const [r, f, fw, syn] = await Promise.all([
       api.references.list(projectId, 1) as Promise<Reference[]>,
       api.facts.list(projectId) as Promise<Fact[]>,
       api.fiveWhys.list(projectId) as Promise<FiveWhys[]>,
+      api.factSynthesis.get(projectId) as Promise<FactSynthesis | null>,
     ]);
     setRefs(r);
     setFacts(f);
     setFiveWhys(fw);
+    setSynthesis(syn);
   }
 
   async function deleteFact(id: string) {
@@ -397,6 +403,8 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
                         ? `레퍼런스 ${analyzeProgress.batch}/${analyzeProgress.total} 팩트 추출 중`
                         : analyzeProgress?.stage === 2
                         ? `5Why 체인 추론 중 (${analyzeProgress.fact}/${analyzeProgress.total})`
+                        : analyzeProgress?.stage === 3
+                        ? "메타 인사이트 합성 중"
                         : "분석 준비 중"
                       }{ellipsis}
                       <span className="invisible">{".".repeat(3 - ellipsis.length)}</span>
@@ -655,7 +663,11 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
                           <div className="bg-blue-50 border border-blue-200 rounded-[10px] px-3 py-3 space-y-3">
                             <div className="flex items-center justify-between">
                               <p className="text-xs font-semibold text-blue-700">5 Whys 체인 추론</p>
-                              {editingChain.every((item) => !item.a) && (
+                              {meta?.grade === "C" ? (
+                                <span className="text-xs text-[#707070] bg-[#f5f5f7] border border-[#e8e8ed] px-2 py-0.5 rounded-full">
+                                  구조적 단서 부족
+                                </span>
+                              ) : editingChain.every((item) => !item.a) && (
                                 <button
                                   onClick={() => regenFiveWhys(f.id)}
                                   disabled={regenningFactId === f.id}
@@ -851,6 +863,59 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
           </div>
         </div>
       )}
+
+      {/* Card 4: Cross-Fact Synthesis */}
+      {synthesis && (() => {
+        let clusters: FactSynthesisCluster[] = [];
+        try { clusters = JSON.parse(synthesis.clusters_json); } catch { /* ignore */ }
+        if (!clusters.length && !synthesis.overall_insight) return null;
+        return (
+          <div className="bg-white rounded-[28px] p-7 mb-4">
+            <h3 className="text-sm font-semibold text-[#1d1d1f] mb-1 flex items-center gap-2">
+              <span className="w-1.5 h-1.5 rounded-full bg-violet-500" />
+              크로스-팩트 메타 인사이트
+            </h3>
+            <p className="text-xs text-[#707070] mb-4">팩트 {synthesis.fact_count}개에서 발견된 공통 구조 패턴</p>
+
+            {clusters.length > 0 && (
+              <div className="space-y-3 mb-4">
+                {clusters.map((c, i) => (
+                  <div key={i} className="p-4 bg-violet-50 border border-violet-200 rounded-[14px]">
+                    <div className="flex items-center gap-2 mb-2">
+                      <span className="text-xs font-semibold text-violet-700 bg-violet-100 border border-violet-200 px-2 py-0.5 rounded-full">
+                        {c["클러스터명"] || `클러스터 ${i + 1}`}
+                      </span>
+                      {c["포함팩트"] && (
+                        <span className="text-xs text-[#707070]">팩트 {c["포함팩트"]}</span>
+                      )}
+                    </div>
+                    {c["공통패턴"] && (
+                      <p className="text-xs text-[#474747] mb-2">
+                        <span className="font-medium text-[#1d1d1f]">공통 패턴: </span>{c["공통패턴"]}
+                      </p>
+                    )}
+                    {c["메타인사이트"] && (
+                      <p className="text-sm text-violet-800 font-medium mb-2">{c["메타인사이트"]}</p>
+                    )}
+                    {c["기회영역"] && (
+                      <p className="text-xs text-[#474747] border-t border-violet-200 pt-2 mt-2">
+                        <span className="font-medium">기회 영역: </span>{c["기회영역"]}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {synthesis.overall_insight && (
+              <div className="p-3 bg-[#f5f5f7] border border-[#e8e8ed] rounded-[10px]">
+                <p className="text-xs font-medium text-[#1d1d1f] mb-1">종합 전략적 함의</p>
+                <p className="text-sm text-[#474747]">{synthesis.overall_insight}</p>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Fact Criteria Modal */}
       {showCriteriaModal && (

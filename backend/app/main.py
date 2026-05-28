@@ -36,6 +36,15 @@ def _migrate_db():
     migrations = [
         "ALTER TABLE five_whys ADD COLUMN chain_json TEXT",
         "ALTER TABLE five_whys ADD COLUMN insight TEXT DEFAULT ''",
+        (
+            "CREATE TABLE IF NOT EXISTS fact_synthesis ("
+            "id TEXT PRIMARY KEY, "
+            "project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, "
+            "clusters_json TEXT DEFAULT '[]', "
+            "overall_insight TEXT DEFAULT '', "
+            "fact_count INTEGER DEFAULT 0, "
+            "created_at DATETIME)"
+        ),
     ]
     with engine.connect() as conn:
         for sql in migrations:
@@ -43,7 +52,7 @@ def _migrate_db():
                 conn.execute(text(sql))
                 conn.commit()
             except Exception:
-                pass  # column already exists
+                pass  # already exists
 
 
 @app.get("/api/health")

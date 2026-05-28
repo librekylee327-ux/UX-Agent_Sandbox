@@ -82,6 +82,10 @@ export const api = {
     delete: (id: string) => req(`/concepts/${id}`, { method: "DELETE" }),
   },
 
+  factSynthesis: {
+    get: (projectId: string) => req(`/projects/${projectId}/fact-synthesis`),
+  },
+
   system: {
     ollamaStatus: () => req<{ status: string }>("/system/ollama/status"),
     ollamaStart: () => req<{ status: string; message?: string }>("/system/ollama/start", { method: "POST" }),

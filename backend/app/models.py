@@ -103,3 +103,13 @@ class Concept(Base):
     retention_notes = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class FactSynthesis(Base):
+    __tablename__ = "fact_synthesis"
+    id = Column(String, primary_key=True, default=gen_id)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"))
+    clusters_json = Column(Text, default="[]")  # JSON: [{클러스터명, 포함팩트, 공통패턴, 메타인사이트, 기회영역}]
+    overall_insight = Column(Text, default="")
+    fact_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Optional
 from app.database import get_db
-from app.models import Project
+from app.models import Project, FactSynthesis
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -92,4 +92,25 @@ def _serialize(p: Project):
         "current_stage": p.current_stage,
         "created_at": p.created_at.isoformat() if p.created_at else None,
         "updated_at": p.updated_at.isoformat() if p.updated_at else None,
+    }
+
+
+@router.get("/{project_id}/fact-synthesis")
+def get_fact_synthesis(project_id: str, db: Session = Depends(get_db)):
+    """프로젝트의 최신 크로스-팩트 합성 결과를 반환한다."""
+    row = (
+        db.query(FactSynthesis)
+        .filter(FactSynthesis.project_id == project_id)
+        .order_by(FactSynthesis.created_at.desc())
+        .first()
+    )
+    if not row:
+        return None
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "clusters_json": row.clusters_json,
+        "overall_insight": row.overall_insight,
+        "fact_count": row.fact_count,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
     }

@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 import re
 import json
@@ -10,7 +11,8 @@ from typing import Optional
 import httpx
 
 from app.database import get_db
-from app.models import Reference, Fact, FiveWhys
+from app.models import Reference, Fact, FiveWhys, FactSynthesis
+from app.crawler import enrich_fact_context
 
 router = APIRouter(prefix="/api/analyze", tags=["analyze"])
 
@@ -88,56 +90,56 @@ def build_why_prompt(
     *,
     fact_type: str = "",
     reference_summary: str = "",
+    reference_content: str = "",
+    context_bundle: str = "",
 ) -> str:
     meta_lines = []
     if service:
         meta_lines.append(f"서비스: {service}")
+    if reference_content:
+        meta_lines.append(f"레퍼런스 원문: {reference_content}")
+    if context_bundle:
+        meta_lines.append(f"관련 맥락:\n{context_bundle}")
     if fact_type:
         meta_lines.append(f"유형: {fact_type}")
     if reference_summary:
-        meta_lines.append(f"레퍼런스 맥락: {reference_summary}")
+        meta_lines.append(f"레퍼런스 요약: {reference_summary}")
     meta_block = ("\n".join(meta_lines) + "\n") if meta_lines else ""
     domain_label = service if service else "이 팩트의 도메인"
-    return f"""UX 기획 분석가다. 아래 팩트의 본질을 추상화 상승으로 추론하라.
-이 작업은 인과 소급(원인 거슬러올라가기)이 아니라 추상화 상승(표상→본질 레이어 이동)이다.
+    return f"""UX 기획 분석가다. 아래 팩트를 5단계 추상화 상승 체인으로 추론하라.
+이 작업은 인과 소급이 아니라 추상화 상승이다. 각 단계는 이전 단계의 프레임을 탈출해야 한다.
 
 {meta_block}팩트: {fact}
 
-## 전처리
-팩트가 "진정한 가치는...", "원인이다", "~때문이다" 같은 결론·진단 형태이면:
-→ 이 결론이 현실에서 관찰 가능한 현상으로 어떻게 나타났는지를 먼저 한 문장으로 설정하고,
-   그 관찰 현상을 Q1의 출발점으로 삼아라.
-이미 관찰 사실이면 바로 Q1 시작.
+## 규칙
 
-## 추론 레이어 — 각 Q/A는 이전 레이어의 프레임을 탈출해야 한다
+### Q 작성 규칙
+- Q1: 이 팩트의 주체(서비스명)와 관찰된 행위를 반드시 포함한 구체적 의문. 이 팩트를 모르는 사람은 만들 수 없는 질문이어야 한다.
+- Q2: A1에서 드러난 핵심 단어나 개념을 Q2에 포함해야 한다. 이 도메인의 보편 궤도와 이 팩트의 이격에 집중.
+- Q3: A2의 구조를 도메인 외부 언어로 추상화할 때 제기되는 의문. 서비스명·기술명·도메인 용어 완전 금지.
+- Q4: A3의 패턴이 속하는 인간·조직·시스템의 보편 역학에 대한 의문.
+- Q5: A4의 경향에서 불변 원리를 추출하는 의문.
 
-- Q1 【현상 레이어】
-  관찰된 현상의 직접적·환경적 원인. 도메인 맥락 안에서 서술 가능.
+### A 작성 규칙 (핵심)
+- A{"{n}"}은 Q{"{n}"}에 없는 새로운 관찰·구조·역학을 서술한다.
+- Q를 paraphrase하거나 Q의 단어를 그대로 재사용하면 실패다.
+- A를 읽었을 때 Q를 몰라도 독립적으로 의미가 통해야 한다.
+- A3·A4·A5에 서비스명·기술명·도메인 용어가 남아 있으면 더 높은 층위로 재추상화하라.
 
-- Q2 【구조 레이어】
-  이 도메인에서 보편적으로 기대되는 궤도(패턴·구조)를 먼저 설정한 뒤,
-  이 팩트가 그 궤도에서 어떻게 이격됐는지 식별하라.
-  질문 형식: "보편적으로 [~해야 했는데], 왜 이 경우는 그 궤도에서 벗어났는가?"
+### 단서 작성 규칙
+- [단서]: 이 팩트에서 5Why 체인의 출발점이 될 구조적 이격 포인트를 한 문장으로 서술.
+- 단순 사실 묘사 금지. 보편 궤도 대비 이격, 또는 비관행적 선택을 식별.
 
-- Q3 【패턴 레이어】 ★ 도메인 탈출 필수
-  A2의 구조를 도메인 언어 없이 서술하라 (서비스명·기술명·도메인 용어 금지).
-  이 구조 패턴이 속하는 상위 범주(조직 설계, 시스템 역학, 행동경제학 등)의 언어로만 표현.
-  질문: "이런 구조 패턴은 어떤 보편적 역학에서 비롯되는가?"
+### 핵심인사이트
+- A5에서 파생된 보편 원리. A1~A4의 요약 금지.
+- [{domain_label}] 맥락을 제거해도 독립적으로 참인 명제여야 한다.
 
-- Q4 【원리 레이어】 ★ 도메인·서비스·기술 용어 완전 금지
-  A3의 패턴을 인간·조직·시스템의 보편적 경향으로만 서술.
+인사이트등급: S(체인 전체 성립·보편 원리 독립) / A(4단계) / B(3단계) / C(2단계 이하)
+→ 반드시 S, A, B, C 중 하나만 출력.
 
-- Q5 【공리 레이어】
-  A4에서 불변 원리를 추출. 아래 조건을 충족해야 한다:
-  → [{domain_label}] 맥락을 완전히 제거해도 참이어야 한다.
-  → 도메인 언어가 남아 있으면 다시 추상화하라.
+마크다운 금지. 아래 형식 그대로 출력하라. 빈 항목은 없어야 한다.
 
-핵심인사이트: A5에서 파생된 보편 원리를 한 문장으로 서술.
-  조건1: 이 팩트를 모르는 사람도 "이건 보편적으로 참이다"라고 인정할 수 있어야 함.
-  조건2: A1~A4의 요약이 아닌, 독립적으로 성립하는 명제여야 함.
-
-마크다운 금지. 아래 형식 그대로 출력하라.
-
+[단서]
 Q1:
 A1:
 Q2:
@@ -274,7 +276,7 @@ def parse_extracted_facts(text: str) -> list[dict]:
     return facts
 
 
-_BOUNDARY = r'(?=Q\d\s*:|A\d\s*:|핵심인사이트\s*:|인사이트등급\s*:|\Z)'
+_BOUNDARY = r'(?=\[단서\]|Q\d\s*:|A\d\s*:|핵심인사이트\s*:|인사이트등급\s*:|\Z)'
 
 
 def _clean_val(v: str) -> str:
@@ -291,6 +293,10 @@ def parse_whys(text: str) -> dict:
     # [CHAIN] 태그 있으면 내부만 사용, 없으면 전체 텍스트
     cm = re.search(r'\[CHAIN\](.*?)(?:\[/CHAIN\]|\Z)', text, re.DOTALL)
     body = cm.group(1) if cm else text
+
+    # [단서] 블록 추출 (Q1 이전에 위치)
+    clue_m = re.search(r'\[단서\]\s*(.*?)' + _BOUNDARY, body, re.DOTALL)
+    clue = _clean_val(clue_m.group(1)) if clue_m else ""
 
     # Q1~Q5, A1~A5를 경계 lookahead로 추출
     qs: dict[int, str] = {}
@@ -317,13 +323,25 @@ def parse_whys(text: str) -> dict:
     im = re.search(r'핵심인사이트\s*:\s*(.*?)(?=인사이트등급\s*:|\Z)', body, re.DOTALL)
     insight = _clean_val(im.group(1)) if im else ""
 
-    # 인사이트등급
-    gm = re.search(r'인사이트등급\s*:\s*([SABC])', body, re.IGNORECASE)
-    insight_grade = gm.group(1).upper() if gm else ""
+    # 인사이트등급 — S/A/B/C 또는 한국어("높음"/"중"/"낮음") 모두 허용
+    _GRADE_KO = {
+        "높음": "S", "높": "S", "상": "S",
+        "중높": "A", "중상": "A",
+        "중": "B", "보통": "B",
+        "낮음": "C", "낮": "C", "하": "C",
+    }
+    gm = re.search(r'인사이트등급\s*:\s*(\S+)', body, re.IGNORECASE)
+    insight_grade = ""
+    if gm:
+        raw_grade = gm.group(1).strip().rstrip(".")
+        if raw_grade.upper() in ("S", "A", "B", "C"):
+            insight_grade = raw_grade.upper()
+        else:
+            insight_grade = _GRADE_KO.get(raw_grade, "")
 
     whys = {f"Why{i + 1}": item["a"] for i, item in enumerate(chain) if item.get("a")}
 
-    return {"chain": chain, "insight": insight, "insight_grade": insight_grade, "whys": whys}
+    return {"chain": chain, "insight": insight, "insight_grade": insight_grade, "whys": whys, "clue": clue}
 
 
 def parse_facts(text: str) -> list[dict]:
@@ -353,6 +371,64 @@ def parse_facts(text: str) -> list[dict]:
                     facts.append({"content": c, "grade": "", "fact_type": "", "service": "",
                                   "raw_fact": c, "whys": {}, "insight_grade": "", "gates": ""})
     return facts
+
+
+def build_synthesis_prompt(all_items: list) -> str:
+    """전체 팩트셋 → 크로스-팩트 메타 인사이트 프롬프트"""
+    fact_lines = []
+    for i, item in enumerate(all_items, 1):
+        f = item["f_data"]
+        w = item.get("why_data") or {}
+        chain = w.get("chain", [])
+        a3 = chain[2]["a"] if len(chain) > 2 else ""
+        a5 = chain[4]["a"] if len(chain) > 4 else ""
+        insight = w.get("insight", "")
+        fact_lines.append(
+            f"[팩트 {i}] 서비스={f.get('service','')} 유형={f.get('fact_type','')}\n"
+            f"팩트: {f.get('raw_fact','')}\n"
+            f"A3(패턴): {a3}\n"
+            f"A5(공리): {a5}\n"
+            f"인사이트: {insight}"
+        )
+    body = "\n\n".join(fact_lines)
+    n = len(all_items)
+    return f"""당신은 UX 기획 전략가다. 아래 {n}개의 팩트-5Why 분석 결과를 전체적으로 검토하라.
+
+{body}
+
+## 과제
+1. 반복 패턴 식별: 2개 이상의 팩트에서 공통으로 나타나는 구조적 패턴을 찾아라.
+   (A3 레이어의 패턴 언어를 기준으로 클러스터링)
+2. 메타 인사이트 도출: 각 클러스터에서 하나의 메타 인사이트를 서술하라.
+   조건: 이 분야를 모르는 사람도 "보편적으로 참이다"라고 인정할 수 있어야 함.
+3. 전략적 기회 영역: 패턴에서 UX 기획 관점의 기회 영역을 1-2문장으로 서술하라.
+
+마크다운 금지. 아래 형식 그대로 출력하라.
+
+[CLUSTER]
+클러스터명: [패턴을 대표하는 이름]
+포함팩트: [팩트 번호 목록, 예: 1, 3, 5]
+공통패턴: [A3 레이어 기준 공통 구조 서술]
+메타인사이트: [보편 원리]
+기회영역: [UX 기획 관점 기회]
+[/CLUSTER]
+
+[OVERALL_INSIGHT]
+전체 팩트 셋에서 도출되는 단 하나의 핵심 전략적 함의 (2-3문장)
+[/OVERALL_INSIGHT]"""
+
+
+def parse_synthesis(text: str) -> dict:
+    """[CLUSTER]...[/CLUSTER] 블록과 [OVERALL_INSIGHT] 파싱"""
+    clusters = []
+    field_keys = ["클러스터명", "포함팩트", "공통패턴", "메타인사이트", "기회영역"]
+    for block in re.findall(r"\[CLUSTER\](.*?)\[/CLUSTER\]", text, re.DOTALL):
+        data = _parse_block(block.strip(), field_keys)
+        if data.get("메타인사이트"):
+            clusters.append(data)
+    om = re.search(r"\[OVERALL_INSIGHT\](.*?)(?:\[/OVERALL_INSIGHT\]|\Z)", text, re.DOTALL)
+    overall = om.group(1).strip() if om else ""
+    return {"clusters": clusters, "overall_insight": overall}
 
 
 async def _call_ollama(model: str, prompt: str, num_predict: int, num_ctx: int, timeout: int) -> str:
@@ -453,59 +529,121 @@ async def analyze_facts_stream(body: AnalyzeRequest, db: Session = Depends(get_d
             yield sse({"type": "error", "message": "분석할 유효한 레퍼런스가 없습니다"})
             return
 
-        # ── Phase 1: 팩트 추출 (레퍼런스 1개씩, reference_id 추적) ────────────
-        all_items: list[dict] = []   # {"f_data": ..., "why_data": ...}
+        # ── Agent 1: 팩트 추출 (레퍼런스 병렬 처리) ─────────────────────────
+        all_items: list[dict] = []
         analyzed_ref_ids: list[str] = []
 
-        for ref_idx, ref in enumerate(valid_refs):
-            ref_num = ref_idx + 1
-            yield sse({"type": "stage1", "batch": ref_num, "total": len(valid_refs)})
+        yield sse({"type": "stage1", "batch": 0, "total": len(valid_refs)})
 
+        async def _extract_one(ref):
             try:
-                raw1 = await _call_ollama(FAST_MODEL, build_extraction_prompt([ref]),
-                                          num_predict=800, num_ctx=4096, timeout=120)
+                raw1 = await _call_ollama(
+                    FAST_MODEL, build_extraction_prompt([ref]),
+                    num_predict=-1, num_ctx=8192, timeout=180,
+                )
                 ref_summary = parse_ref_summary(raw1)
-                batch_facts = parse_extracted_facts(raw1)
-                print(f"[extract ref={ref_num}] {len(batch_facts)}facts / summary={bool(ref_summary)} / {len(raw1)}chars", flush=True)
-                if not batch_facts:
-                    print(f"[extract ref={ref_num}] preview: {raw1[:400]}", flush=True)
-                for f in batch_facts:
+                facts = parse_extracted_facts(raw1)
+                print(f"[agent1 ref={ref.id[:8]}] {len(facts)}facts / {len(raw1)}chars", flush=True)
+                for f in facts:
                     f["reference_id"] = ref.id
                     f["reference_summary"] = ref_summary
-                    all_items.append({"f_data": f, "why_data": None})
-                analyzed_ref_ids.append(ref.id)
+                    f["reference_content"] = (ref.content or "")[:1200].strip()
+                return ref.id, facts
             except Exception as e:
-                print(f"[extract ref={ref_num}] error: {str(e) or repr(e)}", flush=True)
-                yield sse({"type": "batch_error", "batch": ref_num,
-                           "message": f"레퍼런스 {ref_num} 추출 실패: {str(e)}"})
+                print(f"[agent1 ref={ref.id[:8]}] error: {e}", flush=True)
+                return ref.id, []
+
+        extract_results = await asyncio.gather(*[_extract_one(r) for r in valid_refs])
+        for ref_id, facts in extract_results:
+            analyzed_ref_ids.append(ref_id)
+            for f in facts:
+                all_items.append({"f_data": f, "why_data": None})
+
+        yield sse({"type": "stage1", "batch": len(valid_refs), "total": len(valid_refs)})
 
         if not all_items:
             yield sse({"type": "done", "saved": 0})
             return
 
-        # ── Phase 2: 5Why 추론 (메모리에만 저장, DB 저장 없음) ────────────────
-        for i, item in enumerate(all_items):
-            yield sse({"type": "stage2", "fact": i + 1, "total": len(all_items)})
+        # ── Agent 2: 컨텍스트 보강 (팩트별 병렬 Exa 검색) ───────────────────
+        yield sse({"type": "enriching", "message": f"팩트 {len(all_items)}개 컨텍스트 수집 중..."})
+
+        async def _enrich_one(item):
+            f = item["f_data"]
+            try:
+                ctx = await enrich_fact_context(
+                    service=f.get("service", ""),
+                    fact_type=f.get("fact_type", ""),
+                    fact_hint=f.get("raw_fact", "")[:80],
+                )
+                return ctx
+            except Exception as e:
+                print(f"[agent2] enrich error: {e}", flush=True)
+                return ""
+
+        enriched = await asyncio.gather(*[_enrich_one(item) for item in all_items])
+        for item, ctx in zip(all_items, enriched):
+            item["f_data"]["context_bundle"] = ctx
+
+        gathered_count = sum(1 for c in enriched if c)
+        yield sse({"type": "enriching", "message": f"컨텍스트 수집 완료 ({gathered_count}/{len(all_items)})"})
+
+        # ── Agent 3: 5Why 심층 추론 — C등급 팩트는 원료 없음으로 스킵 ────────
+        items_for_5why = [item for item in all_items if item["f_data"].get("grade", "") != "C"]
+        items_c_grade  = [item for item in all_items if item["f_data"].get("grade", "") == "C"]
+        if items_c_grade:
+            print(f"[agent3] C등급 {len(items_c_grade)}개 5Why 스킵 (구조적 단서 없음)", flush=True)
+
+        async def _reason_one(item, idx):
+            f = item["f_data"]
             why_data = {"chain": [], "insight": "", "insight_grade": "", "whys": {}}
             for attempt in range(2):
                 try:
-                    raw2 = await _call_ollama(DEFAULT_MODEL,
-                                              build_why_prompt(
-                                                  item["f_data"]["raw_fact"],
-                                                  item["f_data"]["service"],
-                                                  fact_type=item["f_data"].get("fact_type", ""),
-                                                  reference_summary=item["f_data"].get("reference_summary", ""),
-                                              ),
-                                              num_predict=1200, num_ctx=3072, timeout=150)
+                    raw2 = await _call_ollama(
+                        DEFAULT_MODEL,
+                        build_why_prompt(
+                            f["raw_fact"], f["service"],
+                            fact_type=f.get("fact_type", ""),
+                            reference_summary=f.get("reference_summary", ""),
+                            reference_content=f.get("reference_content", ""),
+                            context_bundle=f.get("context_bundle", ""),
+                        ),
+                        num_predict=-1, num_ctx=32768, timeout=300,
+                    )
                     why_data = parse_whys(raw2)
                     steps = len(why_data["chain"])
-                    print(f"[reason fact={i+1} attempt={attempt+1}] chain={steps}steps", flush=True)
-                    if steps >= 1:  # Q1/A1만 있어도 진행
+                    print(f"[agent3 fact={idx+1} attempt={attempt+1}] chain={steps}steps", flush=True)
+                    if steps >= 1:
                         break
-                    print(f"[reason fact={i+1} attempt={attempt+1}] empty. preview: {raw2[:300]}", flush=True)
+                    print(f"[agent3 fact={idx+1}] empty. preview: {raw2[:200]}", flush=True)
                 except Exception as e:
-                    print(f"[reason fact={i+1} attempt={attempt+1}] error: {str(e) or repr(e)}", flush=True)
-            item["why_data"] = why_data
+                    print(f"[agent3 fact={idx+1} attempt={attempt+1}] error: {e}", flush=True)
+            return idx, why_data
+
+        tasks = {asyncio.ensure_future(_reason_one(item, i)): i for i, item in enumerate(items_for_5why)}
+        done_count = 0
+        for fut in asyncio.as_completed(list(tasks.keys())):
+            idx, why_data = await fut
+            items_for_5why[idx]["why_data"] = why_data
+            done_count += 1
+            yield sse({"type": "stage2", "fact": done_count, "total": len(items_for_5why)})
+
+        # ── Agent 4: 크로스-팩트 합성 (팩트 2개 이상일 때) ───────────────────
+        synthesis_result = None
+        if len(all_items) >= 2:
+            yield sse({"type": "stage3_start", "fact_count": len(all_items)})
+            try:
+                raw3 = await _call_ollama(
+                    DEFAULT_MODEL, build_synthesis_prompt(all_items),
+                    num_predict=-1, num_ctx=32768, timeout=300,
+                )
+                synthesis_result = parse_synthesis(raw3)
+                print(f"[agent4] clusters={len(synthesis_result['clusters'])}", flush=True)
+                yield sse({"type": "stage3_done",
+                           "cluster_count": len(synthesis_result["clusters"])})
+            except Exception as e:
+                print(f"[agent4] error: {e}", flush=True)
+                synthesis_result = None
 
         # ── 최종 저장: 추출+추론 완료 후 한 번에 DB 커밋 ───────────────────────
         saved = 0
@@ -540,11 +678,17 @@ async def analyze_facts_stream(body: AnalyzeRequest, db: Session = Depends(get_d
                             why4=chain[3]["a"] if len(chain) > 3 else "",
                             why5=chain[4]["a"] if len(chain) > 4 else "",
                             chain_json=json.dumps(chain, ensure_ascii=False),
-                            insight=insight,
-                            principle="",
-                            created_at=now,
+                            insight=insight, principle="", created_at=now,
                         ))
                     saved += 1
+
+                if synthesis_result:
+                    db.add(FactSynthesis(
+                        id=str(uuid.uuid4()), project_id=body.project_id,
+                        clusters_json=json.dumps(synthesis_result["clusters"], ensure_ascii=False),
+                        overall_insight=synthesis_result.get("overall_insight", ""),
+                        fact_count=len(all_items), created_at=now,
+                    ))
 
                 if analyzed_ref_ids:
                     db.query(Reference).filter(Reference.id.in_(analyzed_ref_ids)).update(

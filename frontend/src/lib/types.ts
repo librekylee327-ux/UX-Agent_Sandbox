@@ -58,6 +58,23 @@ export interface Framework {
   updated_at: string;
 }
 
+export interface FactSynthesisCluster {
+  클러스터명: string;
+  포함팩트: string;
+  공통패턴: string;
+  메타인사이트: string;
+  기회영역: string;
+}
+
+export interface FactSynthesis {
+  id: string;
+  project_id: string;
+  clusters_json: string; // JSON: FactSynthesisCluster[]
+  overall_insight: string;
+  fact_count: number;
+  created_at: string;
+}
+
 export interface FrameworkDimension {
   id: string;
   name: string;

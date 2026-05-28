@@ -381,6 +381,110 @@ async def search_ddg(keyword: str, stage: int = 1, limit: int = 8) -> List[Dict]
     return await search_by_stage(keyword, stage, limit=limit)
 
 
+async def enrich_from_news(service: str, fact_hint: str, limit: int = 2) -> str:
+    """팩트 컨텍스트 기반 관련 뉴스 검색 → 요약 텍스트 반환. 실패 시 빈 문자열."""
+    try:
+        query = f"{service} {fact_hint[:80]}".strip()
+        start_date = (datetime.utcnow() - timedelta(days=180)).strftime("%Y-%m-%d")
+        results = await _exa_search(query, "news", limit, start_date=start_date)
+        lines = []
+        for r in results[:limit]:
+            title = r.get("title", "")
+            summary = (r.get("summary") or r.get("content", ""))[:200].strip()
+            if title:
+                lines.append(f"{title}: {summary}" if summary else title)
+        return " / ".join(lines) if lines else ""
+    except Exception:
+        return ""
+
+
+# TYPE별 맞춤 쿼리 템플릿 — 팩트 특성에 따른 3개 검색 각도
+_ENRICHMENT_QUERIES: Dict[str, List[str]] = {
+    "TYPE A": [  # 행동 비관행
+        "{service} {hint} 사례 전략",
+        "{service} 비즈니스 모델 차별화 신규 진입",
+        "{service} {hint} market differentiation",
+    ],
+    "TYPE B": [  # 구조 변화
+        "{service} 시장 구조 변화 트렌드",
+        "{service} industry disruption new entrant competitive landscape",
+        "{hint} 산업 재편 구조적 원인",
+    ],
+    "TYPE C": [  # 사용자 이상치
+        "{service} 사용자 행동 패턴 연구",
+        "{service} user retention engagement behavior",
+        "{hint} 사용자 반응 피드백 사례",
+    ],
+    "TYPE D": [  # 수익/비용 이상
+        "{service} 수익 모델 비용 구조 전략",
+        "{service} monetization pricing revenue model",
+        "{hint} 수익화 사례 비용 구조",
+    ],
+}
+_DEFAULT_ENRICHMENT_QUERIES: List[str] = [
+    "{service} {hint} 분석 사례",
+    "{service} 비즈니스 전략 시장 동향",
+    "{service} {hint} market analysis",
+]
+
+
+async def enrich_fact_context(
+    service: str,
+    fact_type: str,
+    fact_hint: str,
+) -> str:
+    """팩트 TYPE별 맞춤 3개 쿼리를 병렬 실행해 3000-5000자 컨텍스트 번들 반환.
+    로컬 LLM의 5Why 심층 추론에 필요한 구체적 사례/구조/도메인 맥락을 공급하는 Agent 2."""
+    import asyncio
+
+    hint = fact_hint[:80].strip()
+    templates = _ENRICHMENT_QUERIES.get(fact_type.strip(), _DEFAULT_ENRICHMENT_QUERIES)
+    queries = [
+        t.format(service=service, hint=hint)
+        for t in templates
+    ]
+
+    start_date = (datetime.utcnow() - timedelta(days=365)).strftime("%Y-%m-%d")
+
+    search_tasks = [
+        _exa_search(q, "news", 3, start_date=start_date)
+        for q in queries
+    ]
+    raw_results = await asyncio.gather(*search_tasks, return_exceptions=True)
+
+    seen_urls: set = set()
+    merged: List[Dict] = []
+    for batch in raw_results:
+        if not isinstance(batch, list):
+            continue
+        for r in batch:
+            url = r.get("url", "")
+            if not url or url in seen_urls or r.get("error"):
+                continue
+            seen_urls.add(url)
+            merged.append(r)
+
+    if not merged:
+        return ""
+
+    # 상위 5건을 구조화된 컨텍스트 번들로 조합
+    lines: List[str] = []
+    for i, r in enumerate(merged[:5], 1):
+        title = r.get("title", "").strip()
+        summary = (r.get("summary") or "")[:200].strip()
+        content = (r.get("content") or "")[:400].strip()
+        if not title:
+            continue
+        block = f"[관련 맥락 {i}] {title}"
+        if summary:
+            block += f"\n요약: {summary}"
+        if content:
+            block += f"\n내용: {content}"
+        lines.append(block)
+
+    return "\n\n".join(lines)
+
+
 # ── 유틸 ──────────────────────────────────────────────────────────────────────
 
 def _error(title: str, detail: str, url: str = "") -> Dict:
