@@ -24,6 +24,7 @@ export interface Fact {
   id: string;
   project_id: string;
   reference_id: string | null;
+  source_url: string | null;
   content: string;
   created_at: string;
 }

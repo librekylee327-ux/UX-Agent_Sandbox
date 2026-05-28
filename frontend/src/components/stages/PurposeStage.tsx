@@ -631,10 +631,20 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
                             })}
                           </div>
 
-                          <button
-                            onClick={() => setPendingDelete({ type: "fact", id: f.id })}
-                            className="text-xs text-[#d2d2d7] hover:text-rose-400 px-4 py-1 rounded-full border border-[#e8e8ed] hover:border-rose-200 bg-white transition-colors"
-                          >삭제</button>
+                          <div className="flex items-center justify-between">
+                            <button
+                              onClick={() => setPendingDelete({ type: "fact", id: f.id })}
+                              className="text-xs text-[#d2d2d7] hover:text-rose-400 px-4 py-1 rounded-full border border-[#e8e8ed] hover:border-rose-200 bg-white transition-colors"
+                            >삭제</button>
+                            {f.source_url && (
+                              <a
+                                href={f.source_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs text-[#0071e3] hover:text-[#0077ed] px-4 py-1 rounded-full border border-[#d2e8fc] hover:border-[#0071e3] bg-white transition-colors"
+                              >원문 보기</a>
+                            )}
+                          </div>
                         </div>
                       )}
 

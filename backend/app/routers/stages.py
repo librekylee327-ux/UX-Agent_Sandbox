@@ -59,7 +59,7 @@ class FactCreate(BaseModel):
 @router.get("/projects/{project_id}/facts")
 def list_facts(project_id: str, db: Session = Depends(get_db)):
     facts = db.query(Fact).filter(Fact.project_id == project_id).order_by(Fact.created_at.desc()).all()
-    return [_ser_fact(f) for f in facts]
+    return [_ser_fact(f, db) for f in facts]
 
 
 @router.post("/projects/{project_id}/facts")
@@ -69,7 +69,7 @@ def create_fact(project_id: str, body: FactCreate, db: Session = Depends(get_db)
     db.add(fact)
     db.commit()
     db.refresh(fact)
-    return _ser_fact(fact)
+    return _ser_fact(fact, db)
 
 
 @router.delete("/facts/{fact_id}")
@@ -326,8 +326,14 @@ def _ser_ref(r: Reference):
             "analyzed": r.analyzed or 0}
 
 
-def _ser_fact(f: Fact):
+def _ser_fact(f: Fact, db: Session = None):
+    source_url = None
+    if db and f.reference_id:
+        ref = db.query(Reference).filter(Reference.id == f.reference_id).first()
+        if ref:
+            source_url = ref.url or None
     return {"id": f.id, "project_id": f.project_id, "reference_id": f.reference_id,
+            "source_url": source_url,
             "content": f.content, "created_at": f.created_at.isoformat() if f.created_at else None}
 
 

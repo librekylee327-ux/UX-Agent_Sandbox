@@ -49,6 +49,7 @@ export default function CrawlerPanel({ projectId, stage, onSaved }: Props) {
       setResults(res.results || []);
       const successCount = (res.results || []).filter((r: CrawlResult) => !r.error).length;
       if (successCount > 0) {
+        if (url.trim()) setUrl("");
         onSaved?.();
       }
     } catch (e: unknown) {
