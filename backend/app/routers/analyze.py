@@ -562,7 +562,12 @@ async def analyze_facts_stream(body: AnalyzeRequest, db: Session = Depends(get_d
         yield sse({"type": "stage1", "batch": len(valid_refs), "total": len(valid_refs)})
 
         if not all_items:
-            yield sse({"type": "done", "saved": 0})
+            if body.auto_save and analyzed_ref_ids:
+                db.query(Reference).filter(Reference.id.in_(analyzed_ref_ids)).delete(
+                    synchronize_session=False
+                )
+                db.commit()
+            yield sse({"type": "no_facts", "ref_ids": analyzed_ref_ids})
             return
 
         # ── Agent 2: 컨텍스트 보강 (팩트별 병렬 Exa 검색) ───────────────────
@@ -588,11 +593,8 @@ async def analyze_facts_stream(body: AnalyzeRequest, db: Session = Depends(get_d
         gathered_count = sum(1 for c in enriched if c)
         yield sse({"type": "enriching", "message": f"컨텍스트 수집 완료 ({gathered_count}/{len(all_items)})"})
 
-        # ── Agent 3: 5Why 심층 추론 — C등급 팩트는 원료 없음으로 스킵 ────────
-        items_for_5why = [item for item in all_items if item["f_data"].get("grade", "") != "C"]
-        items_c_grade  = [item for item in all_items if item["f_data"].get("grade", "") == "C"]
-        if items_c_grade:
-            print(f"[agent3] C등급 {len(items_c_grade)}개 5Why 스킵 (구조적 단서 없음)", flush=True)
+        # ── Agent 3: 5Why 심층 추론 — 전체 팩트 대상 ───────────────────────────
+        items_for_5why = all_items
 
         async def _reason_one(item, idx):
             f = item["f_data"]

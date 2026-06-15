@@ -245,38 +245,57 @@ async def search_platum(keyword: str, limit: int = 4) -> List[Dict]:
     return results
 
 
-# ── URL 직접 스크래핑 ──────────────────────────────────────────────────────────
+# ── URL 직접 스크래핑 (Playwright — JS 렌더링 지원) ───────────────────────────
+
+def _parse_html(html: str, url: str) -> Dict:
+    soup = BeautifulSoup(html, "lxml")
+
+    title = (soup.title.string if soup.title else "") or ""
+    if not title:
+        og = soup.find("meta", property="og:title")
+        title = og["content"] if og and og.get("content") else url
+
+    for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
+        tag.decompose()
+
+    meta = soup.find("meta", attrs={"name": "description"}) or soup.find("meta", property="og:description")
+    meta_desc = meta["content"] if meta and meta.get("content") else ""
+
+    candidates = [
+        soup.find("article"),
+        soup.find("main"),
+        soup.find("div", class_=lambda c: c and "content" in c.lower()),
+    ]
+    main = next((el for el in candidates if el and len(el.get_text(strip=True)) > 200), None)
+    body = main or (soup.body if soup.body else None)
+    content_text = " ".join(body.get_text(" ", strip=True).split())[:5000] if body else ""
+
+    return {
+        "title": title.strip(), "url": url,
+        "summary": meta_desc[:300] if meta_desc else content_text[:300],
+        "content": content_text,
+        "source": url.split("/")[2] if "/" in url else url,
+        "published_at": "",
+    }
+
 
 async def scrape_url(url: str) -> Dict:
     try:
-        async with httpx.AsyncClient(timeout=20, headers=HEADERS, follow_redirects=True, verify=False) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            soup = BeautifulSoup(resp.text, "lxml")
-
-            title = (soup.title.string if soup.title else "") or ""
-            if not title:
-                og = soup.find("meta", property="og:title")
-                title = og["content"] if og and og.get("content") else url
-
-            for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
-                tag.decompose()
-
-            meta = soup.find("meta", attrs={"name": "description"}) or soup.find("meta", property="og:description")
-            meta_desc = meta["content"] if meta and meta.get("content") else ""
-
-            main = (soup.find("article") or soup.find("main")
-                    or soup.find("div", class_=lambda c: c and "content" in c.lower()))
-            body = main or (soup.body if soup.body else None)
-            content_text = " ".join(body.get_text(" ", strip=True).split())[:3000] if body else ""
-
-            return {
-                "title": title.strip(), "url": url,
-                "summary": meta_desc[:300] if meta_desc else content_text[:300],
-                "content": content_text,
-                "source": url.split("/")[2] if "/" in url else url,
-                "published_at": "",
-            }
+        from playwright.async_api import async_playwright
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_extra_http_headers({
+                    "User-Agent": HEADERS["User-Agent"],
+                    "Accept-Language": HEADERS["Accept-Language"],
+                })
+                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                await page.wait_for_timeout(3000)
+                html = await page.content()
+            finally:
+                await browser.close()
+        return _parse_html(html, url)
     except Exception as e:
         return _error("스크래핑 실패", str(e), url=url)
 

@@ -102,9 +102,10 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
   const [fiveWhys, setFiveWhys] = useState<FiveWhys[]>([]);
   const [factSearch, setFactSearch] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeResult, setAnalyzeResult] = useState<{ saved: number; error?: string } | null>(null);
+  const [analyzeResult, setAnalyzeResult] = useState<{ saved: number; error?: string; noFacts?: boolean } | null>(null);
   const [analyzeProgress, setAnalyzeProgress] = useState<
     | { stage: 1; batch: number; total: number }
+    | { stage: 1.5 }
     | { stage: 2; fact: number; total: number }
     | { stage: 3 }
     | null
@@ -218,16 +219,25 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
           if (!line.startsWith("data: ")) continue;
           let data: {
             type: string;
-            batch?: number; total?: number; fact?: number; saved?: number; message?: string;
+            batch?: number; total?: number; fact?: number; saved?: number; message?: string; ref_ids?: string[];
           };
           try { data = JSON.parse(line.slice(6)); } catch { continue; }
 
           if (data.type === "stage1") {
             setAnalyzeProgress({ stage: 1, batch: data.batch!, total: data.total! });
+          } else if (data.type === "enriching") {
+            setAnalyzeProgress({ stage: 1.5 });
           } else if (data.type === "stage2") {
             setAnalyzeProgress({ stage: 2, fact: data.fact!, total: data.total! });
           } else if (data.type === "stage3_start") {
             setAnalyzeProgress({ stage: 3 });
+          } else if (data.type === "no_facts") {
+            const removed = new Set(data.ref_ids ?? []);
+            setRefs((prev) => prev.filter((r) => !removed.has(r.id)));
+            resultSet = true;
+            setAnalyzeResult({ saved: 0, noFacts: true });
+            setAnalyzing(false);
+            setAnalyzeProgress(null);
           } else if (data.type === "done") {
             await load();
             resultSet = true;
@@ -401,8 +411,10 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
                   ? <span className="tabular-nums">
                       {analyzeProgress?.stage === 1
                         ? `레퍼런스 ${analyzeProgress.batch}/${analyzeProgress.total} 팩트 추출 중`
+                        : analyzeProgress?.stage === 1.5
+                        ? "5Whys 추론 준비 중"
                         : analyzeProgress?.stage === 2
-                        ? `5Why 체인 추론 중 (${analyzeProgress.fact}/${analyzeProgress.total})`
+                        ? `5Whys 추론 중 (${analyzeProgress.fact}/${analyzeProgress.total})`
                         : analyzeProgress?.stage === 3
                         ? "메타 인사이트 합성 중"
                         : "분석 준비 중"
@@ -420,9 +432,17 @@ export default function PurposeStage({ projectId, refreshKey, crawlerSlot }: Pro
           <div className={`mb-3 p-2.5 rounded-[10px] border text-xs flex items-center justify-between gap-2
             ${analyzeResult.error
               ? "bg-rose-50 border-rose-200 text-rose-600"
+              : analyzeResult.noFacts
+              ? "bg-amber-50 border-amber-200 text-amber-700"
               : "bg-emerald-50 border-emerald-200 text-emerald-700"}`}
           >
-            <span>{analyzeResult.error ? `오류: ${analyzeResult.error}` : `팩트 ${analyzeResult.saved}개 자동 추출 완료 ✓`}</span>
+            <span>
+              {analyzeResult.error
+                ? `오류: ${analyzeResult.error}`
+                : analyzeResult.noFacts
+                ? "추출할만한 팩트가 없습니다. 레퍼런스가 삭제되었습니다."
+                : `팩트 ${analyzeResult.saved}개 자동 추출 완료 ✓`}
+            </span>
             <button onClick={() => setAnalyzeResult(null)} className="flex-shrink-0 opacity-50 hover:opacity-100 transition-opacity">×</button>
           </div>
         )}

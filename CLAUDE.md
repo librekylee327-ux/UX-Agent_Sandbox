@@ -2,6 +2,24 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Request Evaluation Before Execution
+
+Before acting on any request — not just code changes — evaluate it across these dimensions and **report first, act second**:
+
+- **Economic cost**: Token usage, setup overhead, time-to-value. If the literal request has a cheaper alternative that achieves the same goal, surface it.
+- **Complexity & reversibility**: Is this easy to undo? Does it create long-term maintenance burden?
+- **Timing**: Is now the right moment, or does a prerequisite need to land first?
+- **Scope fit**: Does the request match the current stage of the project, or is it premature?
+
+Present the evaluation in 2–3 sentences max, propose the most economical path, and wait for confirmation before proceeding.
+
+**Do not take the request at face value if a better alternative exists.** The user's literal words describe a desired outcome, not necessarily the best method to reach it.
+
+### Exception
+When the user explicitly says "ㄱㄱ", "just do it", or equivalent — skip evaluation and execute immediately.
+
+---
+
 ## Improvement & Feature Implementation Process
 
 Before implementing any improvement or new feature, always follow these steps.
